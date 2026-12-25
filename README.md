@@ -32,15 +32,15 @@ open at the right moment, on their own, even if a sensor or a computer fails.
 ## How a flight works
 
 ```mermaid
-flowchart LR
-    A[Boot<br/>15 s] --> B[Connect<br/>Pi and radio]
-    B --> C[Calibrate<br/>sensors]
-    C --> D[Idle<br/>on the pad]
+flowchart TD
+    A[Boot 15 s] --> B[Connect Pi and radio]
+    B --> C[Calibrate sensors]
+    C --> D[Idle on the pad]
     D -->|above 200 m| E[Flight]
-    E -->|highest point| F[Open<br/>drogue]
+    E -->|highest point| F[Open drogue]
     F --> G[Descend]
-    G -->|below 500 m, or<br/>falling too fast| H[Open<br/>main]
-    H --> I[Recovery<br/>GPS and buzzer]
+    G -->|below 500 m, or falling too fast| H[Open main]
+    H --> I[Recovery GPS and buzzer]
 ```
 
 There are two computers:
