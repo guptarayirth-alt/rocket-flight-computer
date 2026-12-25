@@ -1,9 +1,7 @@
-#define GPS_RX 1  // GPS Module RX pin
-#define GPS_TX 0  // GPS Module TX pin
 
 #include <Arduino.h>
 
-HardwareSerial GPS_Serial(3);  // Serial2 for GPS
+#define GPS_Serial Serial0 // the board has UARTs 0 to 2 only
 
 struct GPSData {
     double latitude;
@@ -14,7 +12,7 @@ struct GPSData {
 
 // Initialize GPS
 void initGPS() {
-    GPS_Serial.begin(9600, SERIAL_8N1, GPS_RX, GPS_TX);
+    GPS_Serial.begin(9600, SERIAL_8N1, D0, D1);
 }
 
 // Convert NMEA format to decimal degrees
@@ -27,42 +25,32 @@ double convertToDecimalDegrees(const char *nmea, char direction) {
     return decimalDegrees;
 }
 
-// Read and extract GPS data
-GPSData readGPS() {
-    GPSData data = {0.0, 'N', 0.0, 'E'};
-    char buffer[100];
-    int index = 0;
-    bool reading = false;
-
+// Sentences arrive in pieces, so the buffer is kept between calls
+bool readGPS(GPSData &data) {
+    static char buffer[100];
+    static int index = 0;
     while (GPS_Serial.available()) {
         char c = GPS_Serial.read();
-        Serial.print(c);  // Debugging raw data
+        if (c == '$') index = 0;
+        if (c != '\n') { if (index < 99) buffer[index++] = c; continue; }
+        buffer[index] = '\0';
+        index = 0;
+        if (!strstr(buffer, "GGA,")) continue;
 
-        if (c == '$') { reading = true; index = 0; }
-        if (reading) {
-            buffer[index++] = c;
-            if (c == '\n' || index >= 99) {
-                buffer[index] = '\0';
-                reading = false;
-
-                if (strstr(buffer, "$GNGGA") || strstr(buffer, "$GNRMC")) {
-                    char *token = strtok(buffer, ",");
-                    int field = 0;
-
-                    while (token != NULL) {
-                        field++;
-                        if (field == 3) data.latitude = convertToDecimalDegrees(token, 'N');
-                        if (field == 4) data.latDir = token[0];
-                        if (field == 5) data.longitude = convertToDecimalDegrees(token, 'E');
-                        if (field == 6) data.lonDir = token[0];
-                        token = strtok(NULL, ",");
-                    }
-                    break;
-                }
-            }
-        }
+        // split by hand, because strtok skips empty fields
+        char *field[20];
+        int n = 0;
+        field[n++] = buffer;
+        for (char *p = buffer; *p && n < 20; p++)
+            if (*p == ',') { *p = '\0'; field[n++] = p + 1; }
+        if (n < 7 || atoi(field[6]) == 0) continue; // no fix yet
+        data.latDir = field[3][0];
+        data.lonDir = field[5][0];
+        data.latitude = convertToDecimalDegrees(field[2], data.latDir);
+        data.longitude = convertToDecimalDegrees(field[4], data.lonDir);
+        return true;
     }
-    return data;
+    return false;
 }
 
 void setup() {
@@ -72,21 +60,16 @@ void setup() {
 }
 
 void loop() {
-    GPSData reading = readGPS();
-
-    if (reading.latitude != 0.0 && reading.longitude != 0.0) {
+    static unsigned long last = 0;
+    GPSData reading;
+    if (readGPS(reading)) {
+        last = millis();
         Serial.print("Latitude: ");
-        Serial.print(reading.latitude, 6);
-        Serial.print(" ");
-        Serial.println(reading.latDir);
-
+        Serial.println(reading.latitude, 6);
         Serial.print("Longitude: ");
-        Serial.print(reading.longitude, 6);
-        Serial.print(" ");
-        Serial.println(reading.lonDir);
-    } else {
+        Serial.println(reading.longitude, 6);
+    } else if (millis() - last > 5000) {
+        last = millis();
         Serial.println("Waiting for GPS fix...");
     }
-
-    delay(1000);
 }

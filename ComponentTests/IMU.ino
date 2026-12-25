@@ -32,7 +32,7 @@ void calibrateIMU(int samples = 500) {
 
         axSum += accel.acceleration.x;
         aySum += accel.acceleration.y;
-        azSum += accel.acceleration.z - 9.81; // Remove gravity
+        azSum += accel.acceleration.z; // gravity stays in the bias, so rest reads zero
 
         gxSum += gyro.gyro.x;
         gySum += gyro.gyro.y;
@@ -146,7 +146,6 @@ void setup() {
 }
 
 void loop() {
-    calibrateIMU();
     IMUReading reading = readIMU();
     Serial.print("Tipping over: "); Serial.println(isRocketTippingOver());
 

@@ -1,4 +1,7 @@
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
+// Flight computer state machine. The design is in plan.md and state_table.md.
 #include <Arduino.h>
+#include "config.h"
 #include "E32.h"
 #include "triggerEjectionCharges.h"
 #include "checkEjectionCharges.h"
@@ -6,582 +9,312 @@
 #include "gps.h"
 #include "imu.h"
 #include "buzzer.h"
-
-#define BMP_SDA A4
-#define BMP_SCL A5
-BMPSensor bmpSensor(BMP_SDA, BMP_SCL);
-
-// define pins
-#define BuzzerPin A1
-#define RaspiTX A7
-#define RaspiRX A6
-#define E32RX A3
-#define E32TX A2
-#define GPSRX D1
-#define GPSTX D0
-
-// define Constants
-#define BOOT_TIME 1500    // time to wait for both systems to boot up
-#define CONNECT_TIME 1500 // time to wait for the connection to be established
-#define SAFE_PARACHUTE_VEL -30 // safe velocity below which we can deoply parachute
-#define BACKUP_VEL -45
+#include "flight_logic.h"
 
 #define SerialRaspi Serial2
 #define SerialE32 Serial1
-#define SerialGPS Serial0
-// Define serial ports
-// HardwareSerial SerialE32(1);   // Use UART1 (A3 RX, A2 TX)
-// HardwareSerial SerialRaspi(2); // Use UART2 (A6 RX, A7 TX)
-// HardwareSerial SerialGPS(3); //Use UART3 (D0 TX, D1 RX)
+
+BMPSensor bmpSensor(BMP_SDA, BMP_SCL);
 E32Module e32(SerialE32);
+FlightLogic logic;
 
-
-// define the status register bits
-#define RPI_h    (1 << 0) // is the raspberry pi alive
-#define GPS_h    (1 << 1) // is the gps on
-#define LORA_h   (1 << 2) // is the lora alive
-#define BMP_h    (1 << 3) // is the bmp alive
-#define IMU_h    (1 << 4) //is the imu alive
-// ejection charge continuity , 0 means no continuity , 1 means continuity
-#define ECd_h    (1 << 5) //ejecion charge continuity drogue 
-#define ECm_h    (1 << 6) //ejecion charge continuity main
-#define ECb_h    (1 << 7) //ejecion charge continuity backup
-// ejection charge status , 0 means not fired , 1 means fired
-#define ECrd_h    (1 << 8) //ejecion charge status drogue
-#define ECrm_h    (1 << 9) //ejecion charge status main
-#define ECrb_h    (1 << 10) //ejecion charge status backup
-// next 3 (11,12,13) bits show the state of the rocket, 000 means boot, 001 means connection, 010 means calibration, 011 means idle, 100 means flight, 101 means drogue, 110 means parachute, 111 means recovery
-#define S10_h    (1 << 11) // state bit 0
-#define S11h    (1 << 12) // state bit 1
-#define S12_h    (1 << 13) // state bit 2
-// is tip over detected is 14th bit
+// ---- Status register, one bit each (see plan.md) ----
+#define RPI_h  (1 << 0) // is the Raspberry Pi alive
+#define GPS_h  (1 << 1)
+#define LORA_h (1 << 2)
+#define BMP_h  (1 << 3)
+#define IMU_h  (1 << 4)
+#define ECd_h  (1 << 5) // charge connected: drogue, main, backup
+#define ECm_h  (1 << 6)
+#define ECb_h  (1 << 7)
+#define ECrd_h (1 << 8) // charge fired: drogue, main, backup
+#define ECrm_h (1 << 9)
+#define ECrb_h (1 << 10)
+#define S10_h  (1 << 11) // flight state, S10 is the highest digit: 000 BOOT ... 111 RECOVERY
+#define S11h   (1 << 12)
+#define S12_h  (1 << 13)
 #define TIP_OVER (1 << 14)
-// if the drouge delopyment is confirmed
 #define DROGUE_DEPLOYED (1 << 15)
-// binary status register
-// 0b0000000000000000 
-// bit 0: raspberry pi status
-// bit 1: gps status
-// bit 2: lora status
-// bit 3: bmp status
-// bit 4: imu status
-// bit 5 ,6 ,7: ejection charge continuity (drogue, main, backup) 
-// bit 8,9,10: ejection charge status (drogue, main, backup)
-// bit 11,12,13: state of the rocket
-// bit 14: TIP_OVER
-// bit 15: DROGUE_DEPLOYED
-uint16_t status = 0b0000000000000000;
-// define ejection charge status register
+uint16_t status = 0;
 
-
-enum State {
-  BOOT,
-  CONN,
-  CALIB,
-  IDLE,
-  FLIGHT,
-  DROGUE,
-  PARACHUTE,
-  RECOVERY,
-};
-
+enum State { BOOT, CONN, CALIB, IDLE, FLIGHT, DROGUE, PARACHUTE, RECOVERY };
 State state = BOOT;
 
-void setState(State s){
-  // update the status register , set the state bits
-// next 3 (11,12,13) bits show the state of the rocket, 000 means boot, 001 means connection, 010 means calibration, 011 means idle, 100 means flight, 101 means drogue, 110 means parachute, 111 means recovery
-  switch (s)
-  {
-  case BOOT:
-    status &= ~(S10_h | S11h | S12_h); //000
-    break;
-  case CONN:
-    status &= ~(S10_h | S11h); //001
-    status |= S12_h;
-    break;
-  case CALIB:
-    status &= ~(S10_h | S12_h); //010
-    status |= S11h;
-    break;
-  case IDLE:
-    status &= ~(S10_h); // 011
-    status |= S11h | S12_h;
-    break;
-  case FLIGHT:
-    status &= ~(S11h | S12_h); // 100
-    status |= S10_h;
-    break;
-  case DROGUE:
-    status &= ~(S10_h | S11h); // 101
-    status |= S12_h;
-    break;
-  case PARACHUTE:
-    status &= ~(S10_h); // 110
-    status |= S11h | S12_h;
-    break;
-  case RECOVERY:
-    status |= S10_h | S11h | S12_h; // 111
-    break;
-  default:
-    break;
-  }
-  state = s;
-
-
-}
-
-
-// state variables
-int groundAltitudeSet = 0;
 float groundAltitude = 0;
-unsigned long timeof_tip_over = 0;
+unsigned long apogeeTime = 0;
+bool backupFired = false;
 
-// flight data struct
 struct Data {
   unsigned long time;
-  float bmpAltitude;
-  float imuAltitude;
-  float pressure;
-  float accel_x;
-  float accel_y;
-  float accel_z;
-  float vel_bmp;
-  float vel_imu;
+  float bmpAltitude, imuAltitude, pressure;
+  float accel_x, accel_y, accel_z;
+  float vel_bmp, vel_imu;
   uint16_t statusReg;
 };
 
+void setBit(uint16_t bit, bool on) {
+  if (on) status |= bit;
+  else status &= ~bit;
+}
 
+void setState(State s) {
+  setBit(S10_h, s & 4);
+  setBit(S11h, s & 2);
+  setBit(S12_h, s & 1);
+  state = s;
+}
 
+// ---- Sending data ----
 
-
-String packDATA(Data data){
+// full record for the Raspberry Pi log
+String packDATA(const Data &data) {
   String binaryStatus = "";
-  for (int i = 15; i >= 0; i--) {
-    binaryStatus += String((data.statusReg >> i) & 1);
-  }
-  return String(data.bmpAltitude) + "," + String(data.imuAltitude) + "," + String(data.pressure) + ","  + String(data.accel_x) + "," + String(data.accel_y) + "," + String(data.accel_z) + "," + String(data.vel_bmp) + "," + String(data.vel_imu) + "," + binaryStatus;
+  for (int i = 15; i >= 0; i--) binaryStatus += String((data.statusReg >> i) & 1);
+  return String(data.bmpAltitude) + "," + String(data.imuAltitude) + "," + String(data.pressure) + "," +
+         String(data.accel_x) + "," + String(data.accel_y) + "," + String(data.accel_z) + "," +
+         String(data.vel_bmp) + "," + String(data.vel_imu) + "," + binaryStatus;
 }
 
-// checks all ejection charge continuity and updates status
-// checks only once 200 time it is called or force is true , resets counter when force is called
-// takes 10*3 ms to execute
-void checkAllEjectionChargeContinuity(bool force = false){
+// same values rounded to fit one radio packet
+String packTelemetry(const Data &data) {
+  return String(data.bmpAltitude, 0) + "," + String(data.imuAltitude, 0) + "," + String(data.pressure, 0) + "," +
+         String(data.accel_x, 0) + "," + String(data.accel_y, 0) + "," + String(data.accel_z, 0) + "," +
+         String(data.vel_bmp, 0) + "," + String(data.vel_imu, 0) + "," + String((int)data.statusReg);
+}
+
+void sendLog(String line) {
+  Serial.println(line);
+  SerialRaspi.println(line);
+}
+
+void sendEvent(String message) {
+  sendLog(message);
+  e32.sendMessage(message);
+}
+
+void sendTelemetry(const Data &data, bool withGPS) {
+  static unsigned long last = 0;
+  static bool gpsTurn = false;
+  if (millis() - last < TELEMETRY_TIME) return;
+  last = millis();
+  if (withGPS && gpsTurn) e32.sendMessage("G," + packGPSDATA(readGPSData()));
+  else e32.sendMessage(packTelemetry(data));
+  gpsTurn = !gpsTurn;
+}
+
+// ---- Reading sensors ----
+
+// takes about 30 ms, so it only runs every 200th call unless forced
+void checkAllEjectionChargeContinuity(bool force = false) {
   static int count = 0;
-  if (count<200&& !force){
-    count ++ ;
-    return;
-  }else{
-    count = 0;
-  }
-  if (checkMainEjectionCharges()){
-    status |= ECm_h;
-  }else {
-    status &= ~ECm_h;
-  }
-  if (checkBackupEjectionCharges()){
-    status |= ECb_h;
-  }
-  else {
-    status &= ~ECb_h;
-
-  }
-  if (checkDrogueEjectionCharges()){
-    status |= ECd_h;
-  }
-  else {
-    status &= ~ECd_h;
-
-  }
+  if (!force && ++count < 200) return;
+  count = 0;
+  setBit(ECm_h, checkMainEjectionCharges());
+  setBit(ECd_h, checkDrogueEjectionCharges());
+  setBit(ECb_h, checkBackupEjectionCharges());
 }
 
-/*
-we keep the averaging the ax , ay , az with the readings we recive, and if there is more than 40% change, we return 1;
-we ignore change in first 10 readings
-*/
-// int checkTipOver(float ax,float ay , float az){
-//   // static float aax = 0, aay=0, aaz =0;
-//   // static unsigned long count = 0;
-//   // if (count>10){
-//   //   // check if anything has changed more then 30% from average
-//   //   float dx = abs((aax-ax)/aax) , dy  = abs((aay - ay)/aay) , dz = abs((aaz-az)/aaz);
-//   //   if (dx > 0.3 || dy >0.3||dx >0.3)
-//   //   {
-//   //     return 1;
-//   //   }
-//   // }
-//   // // updating averages
-//   //  aax = (count == 0) ? ax : (aax * count + ax) / (count + 1);
-//   //  aay = (count == 0) ? ay : (aay * count + ay) / (count + 1);
-//   //  aaz = (count == 0) ? az : (aaz * count + az) / (count + 1);
+Data updateData() {
+  bmpSensor.update();
+  updateIMU();
+  updateGPS();
+  setBit(BMP_h, bmpSensor.isAlive());
+  setBit(IMU_h, isIMUAlive());
+  setBit(GPS_h, checkAlive());
 
-//   //  count++; // increment count
-
-
-// }
-
-
-
-Data updateDataWithoutGPS(){
   Data data;
   data.time = millis();
   data.bmpAltitude = bmpSensor.getAltitude();
   data.pressure = bmpSensor.getPressure();
-  data.imuAltitude = getHeightIMU();
-  IMUReading reading_i = readIMU();
-  data.accel_x = reading_i.accel_x;
-  data.accel_y = reading_i.accel_y;
-  data.accel_z = reading_i.accel_z;
-  data.vel_imu = getVelocityIMU();
   data.vel_bmp = bmpSensor.getVelocity();
-  checkAllEjectionChargeContinuity();
+  IMUReading imu = readIMU();
+  data.accel_x = imu.accel_x;
+  data.accel_y = imu.accel_y;
+  data.accel_z = imu.accel_z;
+  data.imuAltitude = getHeightIMU();
+  data.vel_imu = getVelocityIMU();
   data.statusReg = status;
-
- 
   return data;
 }
 
+FlightInput flightInput(const Data &data) {
+  FlightInput in;
+  in.now = data.time;
+  in.bmpAlive = status & BMP_h;
+  in.imuAlive = status & IMU_h;
+  in.height = data.bmpAltitude - groundAltitude;
+  in.velBmp = data.vel_bmp;
+  in.heightImu = data.imuAltitude;
+  in.velImu = data.vel_imu;
+  in.tipOver = isRocketTippingOver();
+  return in;
+}
+
+// ---- One function per state. Each runs once per loop. ----
+
+void bootState() {
+  for (unsigned long t = 0; t < BOOT_TIME; t += 1000) beep(200, 800);
+  setState(CONN);
+}
+
+void connState() {
+  SerialRaspi.begin(RASPI_BAUD, SERIAL_8N1, RASPI_RX_PIN, RASPI_TX_PIN);
+  SerialRaspi.setTimeout(50);
+  e32.setup();
+  setupGPS();
+  setBit(LORA_h, e32.checkAlive());
+
+  unsigned long start = millis();
+  while (millis() - start < CONNECT_TIME && !(status & RPI_h)) {
+    SerialRaspi.println("PING");
+    beep(200, 800);
+    while (SerialRaspi.available()) {
+      String response = SerialRaspi.readStringUntil('\n');
+      response.trim();
+      if (response == "PONG") setBit(RPI_h, true);
+    }
+  }
+  beep(2000, 0);
+  setState(CALIB);
+  sendEvent(status & RPI_h ? "Raspi connected" : "Raspi NOT connected");
+  sendEvent(status & LORA_h ? "LoRa connected" : "LoRa NOT connected");
+}
+
+void calibState() {
+  sendEvent("Starting Calibration");
+  if (!bmpSensor.begin()) sendEvent("BMP Sensor not working");
+  if (!setupIMU()) sendEvent("IMU not working");
+  playCalibrationStartTone();
+  if (isIMUAlive()) calibrateIMU(500);
+
+  checkAllEjectionChargeContinuity(true);
+  bool allConnected = (status & ECd_h) && (status & ECm_h) && (status & ECb_h);
+  sendEvent(allConnected ? "Ejection Charge Continuity OK" : "Ejection Charge Continuity FAIL");
+
+  // ground height is the average of 20 good readings
+  float sum = 0;
+  int good = 0;
+  for (int i = 0; i < 40 && good < 20; i++) {
+    if (bmpSensor.update()) { sum += bmpSensor.getAltitude(); good++; }
+    delay(LOOP_TIME);
+  }
+  if (good > 0) groundAltitude = sum / good;
+  sendEvent("GROUND_ALTITUDE:" + String(groundAltitude));
+  playCalibrationEndTone();
+  setState(IDLE);
+}
+
+void idleState() {
+  Data data = updateData();
+  checkAllEjectionChargeContinuity();
+  // not accelerating means still on the pad, so clear the drift that builds up in the IMU
+  if (data.accel_y < LIFTOFF_ACCEL) resetIMUMotion();
+  sendLog(packDATA(data));
+  sendTelemetry(data, false);
+  if (logic.launched(flightInput(data))) {
+    setState(FLIGHT);
+    sendEvent("Entering Flight Mode");
+  }
+}
+
+void flightState() {
+  Data data = updateData();
+  sendLog(packDATA(data));
+  sendTelemetry(data, false);
+  FlightInput in = flightInput(data);
+  if (logic.apogee(in)) {
+    setBit(TIP_OVER, in.tipOver);
+    apogeeTime = millis();
+    sendEvent("APOGEE DETECTED h=" + String(in.height, 0));
+    setState(DROGUE);
+  }
+}
+
+void drogueState() {
+  sendLog(packDATA(updateData()));
+  if (millis() - apogeeTime < DROGUE_DELAY) return;
+
+  // A fired charge burns through, so "connected before, not connected after" means it worked
+  bool before = checkDrogueEjectionCharges();
+  triggerDrogueEjectionCharges(CHARGE_TIME);
+  delay(100);
+  bool after = checkDrogueEjectionCharges();
+  bool confirmed = before && !after;
+  setBit(ECd_h, after);
+  setBit(ECrd_h, confirmed);
+  setBit(DROGUE_DEPLOYED, confirmed);
+  sendEvent(confirmed ? "DROGUE deployed" : "DROGUE deploy NOT confirmed");
+  setState(PARACHUTE);
+}
+
+void fireBackup() {
+  if (backupFired) return;
+  backupFired = true;
+  bool before = checkBackupEjectionCharges();
+  triggerBackupEjectionCharges(CHARGE_TIME);
+  delay(100);
+  bool after = checkBackupEjectionCharges();
+  setBit(ECb_h, after);
+  setBit(ECrb_h, before && !after);
+  sendEvent(before && !after ? "BACKUP deployed" : "BACKUP deploy NOT confirmed");
+}
+
+void parachuteState() {
+  Data data = updateData();
+  sendLog(packDATA(data) + "," + packGPSDATA(readGPSData()));
+  sendTelemetry(data, true);
+  if (!logic.mainNeeded(flightInput(data))) return;
+
+  bool before = checkMainEjectionCharges();
+  triggerMainEjectionCharges(CHARGE_TIME);
+  delay(100);
+  bool after = checkMainEjectionCharges();
+  bool confirmed = before && !after;
+  setBit(ECm_h, after);
+  setBit(ECrm_h, confirmed);
+  sendEvent(confirmed ? "MAIN deployed" : "MAIN deploy NOT confirmed, using backup");
+  if (!confirmed) fireBackup();
+  setState(RECOVERY);
+}
+
+void recoveryState() {
+  Data data = updateData();
+  FlightInput in = flightInput(data);
+  static bool announced = false;
+  bool landed = logic.landed(in);
+  if (landed && !announced) {
+    announced = true;
+    sendEvent("LANDED");
+  }
+  if (!landed && logic.backupNeeded(in)) fireBackup();
+
+  sendLog(packDATA(data) + "," + packGPSDATA(readGPSData()));
+  sendTelemetry(data, true);
+
+  // beep to help find the rocket. Without a BMP we cannot tell if it has landed, so beep anyway.
+  if (landed || !in.bmpAlive) digitalWrite(BUZZER_PIN, (millis() / 500) % 2 ? HIGH : LOW);
+}
+
 void setup() {
+  setupRelays(); // first, so no charge can fire by accident
+  setupContinuityCheck();
+  setupBuzzer();
   Serial.begin(115200);
   Serial.println("BOOT start");
-
-  // initialize the buzzer
-  pinMode(BuzzerPin, OUTPUT);
-  digitalWrite(BuzzerPin, LOW);
 }
-
-void serialBeginStuff(bool force = false){
-  static bool setup_done = false;
-  if (force){
-    setup_done = false;
-  }
-  if (setup_done){
-    return;
-  }
-  // begin communication with the raspberry pi
-  SerialRaspi.begin(115200, SERIAL_8N1, RaspiRX, RaspiTX); 
-
-  // begin communication with the e32
-  e32.setup();
-  SerialE32.begin(115200, SERIAL_8N1, E32RX, E32TX);
-
-  setup_done = true;
-}
-
-void sendAllSerial(String data){
-  // possible error , print without initializing serial
-  Serial.println("Data: ");
-    Serial.println(data); // USB debugging 
-    SerialRaspi.println(data); // Raspi logging
-    e32.sendMessage(data); // Telemetry
-}
-
-int s1count = 0;
-int s2count = 0;
-int s3count = 0;
 
 void loop() {
-  while(state == BOOT) {
-    Serial.println("BOOT");
-    // beep buzzer for 200ms every second till the end of the boot time
-    for(int i = 0; i < BOOT_TIME; i+=1000) {
-      digitalWrite(BuzzerPin, HIGH);
-      delay(200);
-      digitalWrite(BuzzerPin, LOW);
-      delay(800);
-      Serial.println(i); 
-    }
-    setState (CONN);
-    Serial.println("Entering Conn");
+  unsigned long start = millis();
+  switch (state) {
+    case BOOT: bootState(); break;
+    case CONN: connState(); break;
+    case CALIB: calibState(); break;
+    case IDLE: idleState(); break;
+    case FLIGHT: flightState(); break;
+    case DROGUE: drogueState(); break;
+    case PARACHUTE: parachuteState(); break;
+    case RECOVERY: recoveryState(); break;
   }
-  while (state == CONN){
-    // it will call it only once ;
-    serialBeginStuff();
-    Serial.println("Serial Stuff Begin");
-
-    // connect to raspberry pi
-    unsigned long start = millis();
-
-    // this loop runs while the time is less than connect time , or  the raspberry pi and lora module are not connected 
-    while (((millis() - start) < CONNECT_TIME )&& (!(status & RPI_h))){
-      // send ping , and wait for pong
-      SerialRaspi.println("PING");
-      if(SerialRaspi.available()){
-        String response = SerialRaspi.readStringUntil('\n');
-        if(response == "PONG"){
-          status |= RPI_h;
-          break;
-        }
-      }
-
-      if (SerialE32.available()){
-        e32.sendMessage("PING");
-        status |= LORA_h;
-      }
-
-      // delay 100ms
-      Serial.print(".");
-      Serial.println(millis() - start );
-      digitalWrite(BuzzerPin, HIGH);
-      delay(50);
-      digitalWrite(BuzzerPin, LOW);
-      delay(50);
-
-    }
-    Serial.println("Connect end");
-    // print if raspi connect was fail
-    if(!(status&RPI_h)){
-      Serial.println("Raspi Connect fail");
-    }
-    // beep buzzer long for 2 seconds
-    digitalWrite(BuzzerPin, HIGH);
-    delay(2000);
-    digitalWrite(BuzzerPin, LOW);
-    setState(CALIB);
-    sendAllSerial("Connection Established");
-    sendAllSerial("Starting Calibration");
-  }
-  while (state == CALIB){
-    // initialize the sensors and calibrate them
-    // setup the bmp sensor
-    if(bmpSensor.begin()){
-      status |= BMP_h;
-    }
-    else{
-      // inform all
-      sendAllSerial("BMP Sensor not working");
-    }
-    // setup the imu
-    if (setupIMU()){
-      status |= IMU_h;
-    }
-    else {
-      // inform all
-      sendAllSerial("IMU not working");
-    }
-    
-    // play calibration start tone
-    playCalibrationStartTone(); // takes 1 second
-   
-    
-    
-    // IMU will take 500 samples to calibrate , each 5ms , total 2.5 seconds
-    if (status & IMU_h){
-      calibrateIMU(500); 
-    }
-    else{
-      sendAllSerial("IMU Calibration not done ");
-      delay(500);
-    }
-
-    // we also check ejection Charge Continutity
-    checkAllEjectionChargeContinuity(true);
-    if (status & ECd_h && status & ECm_h && status & ECb_h){
-      sendAllSerial("Ejection Charge Continuity OK");
-    }
-    else {
-      sendAllSerial("Ejection Charge Continuity FAIL");
-    }
-    updateDataWithoutGPS();
-    Data data = updateDataWithoutGPS();
-    groundAltitude = data.bmpAltitude;
-    Serial.print("Ground Altitude: ");
-    Serial.println(groundAltitude);
-    sendAllSerial("GROUND_ALTITUDE:" + String(groundAltitude));
-    // play a tone to indicate that the calibration is done
-    playCalibrationStartTone(); // takes 1 second
-
-    setState(IDLE);
-  }
-  while (state == IDLE) {
-    unsigned long start = millis();
-    // read the data from the sensors
-    Data data = updateDataWithoutGPS();
-    Serial.print("Ground Altitude: ");
-    Serial.println(groundAltitude);
-    // pack data
-    String packed_data = packDATA(data);
-    // send All Serial
-    sendAllSerial(packed_data);
-
-    if((BMP_h & status) && (bmpSensor.getAltitude()-groundAltitude>200) || (IMU_h & status) && (getHeightIMU()>200)){
-        setState(FLIGHT);
-        sendAllSerial("Entering Flight Mode");
-    }
-    if (millis()-start<50){
-      delay(50-(millis()-start));
-    }
-  }
-  /*
-  In Flight Mode we only take check bmp altitude and imu Height , IMU tipover
-  and buffer that data , and send data
-  */
-  while(state == FLIGHT){
-    unsigned long start = millis();
-    // update Data 
-    // read the data from the sensors
-    Data data = updateDataWithoutGPS();
-    
-    // pack data
-    String packed_data = packDATA(data);
-   
-    // send All Serial
-    sendAllSerial(packed_data);
-
-    
-    bool s1 = (data.vel_bmp < 1) && (IMU_h & status) ; // if it is alive , and the velocity is less than 1 m/s
-    bool s2 = isRocketTippingOver() ;
-    bool s3 = (data.vel_imu < 1) &&  (BMP_h & status); // if it is alive , and the velocity is less than 1 m/s
-
-    bool apogee_detected  = false;
-    if (s1){
-      s1count++;
-    }else{
-      s1count = 0;
-    }
-    if (s2){
-      s2count++;
-    }else{
-      s2count = 0;
-    }
-    if (s3){
-      s3count++;
-    }else{
-      s3count = 0;
-    }
-    if (s1count>10 || s2count>1 || s3count>10){
-      apogee_detected = true;
-    }
-    if(apogee_detected){
-      
-      status |= TIP_OVER;
-      timeof_tip_over = millis();
-      // send tip over message to raspi
-     String tip_over_message = "APOGEE DETECTED: " + String(s1) + "," + String(s2) + "," + String(s3) + "," + String(timeof_tip_over);
-      sendAllSerial(tip_over_message); 
-      // update continutity status to make things ready for drogue 
-      checkAllEjectionChargeContinuity(true);
-      setState(DROGUE);
-    }
-    
-  }
-  // enter drogue mode just after apogee detection
-  while (state == DROGUE)
-  {
-
-    // wait for half second after tip over , and deploy drogue.
-    if (millis()-timeof_tip_over > 500){
-      triggerDrogueEjectionCharges(2000);
-      delay(100); // wait for 100ms and check if deployment was success
-      int status_d = checkDrogueEjectionCharges();
-      if (!status_d){
-        // drogue deoplyment is confirmed
-        status |= ECrd_h; // update ejection charge drogue deployment to 1
-        status &= ~ECd_h; // update ejection charge drogue continuity to 0
-        sendAllSerial("DROGUE Deployed, Enter Parachute mode");
-        setState(PARACHUTE);
-        status |= DROGUE_DEPLOYED; // update drogue deployment status
-      }
-      else {
-
-        // pray and enter parachute mode
-        sendAllSerial("DROGUE Deploy FAILED , Entering parachute mode");
-        setState(PARACHUTE);
-        
-      }
-    }
-   
-  }
-  while(state == PARACHUTE){
-    // we send all data , turn on gps , and wait for height to reach below 500m , and deploy parachute , if it does not deploy we try backup
-    Data data = updateDataWithoutGPS();
-    // > because minus
-    if (data.bmpAltitude < 500  || data.vel_bmp < SAFE_PARACHUTE_VEL){
-      // we try to deoply parachute
-      triggerMainEjectionCharges(2000);
-      state = RECOVERY;
-      /*
-      triggerMainEjectionCharges(2000);
-      delay(100); // wait for 100ms and check if deployment was success
-      int status_d = checkMainEjectionCharges();
-      if (!status_d){
-        // main deoplyment is confirmed
-        status |= ECrm_h; // update ejection charge main deployment to 1
-        status &= ~ECm_h; // update ejection charge main continuity to 0
-        SerialRaspi.println("MAIN Parachute Deployed, Enter Recovery");
-        e32.sendMessage("MAIN parachue Deployed, Enter Recovery");
-        setState(RECOVERY);
-      }
-      else {
-        SerialRaspi.println("MAIN Parachute Deploy FAILED , trying backup ");
-        e32.sendMessage("MAIN parachue Deploy FAILED , trying backup");
-        // try backup
-        triggerBackupEjectionCharges(2000);
-        delay(100); // wait for 100ms and check if deployment was success
-        int status_d = checkBackupEjectionCharges();
-        if (!status_d){
-          // backup deoplyment is confirmed
-          status |= ECrb_h; // update ejection charge backup deployment to 1
-          status &= ~ECb_h; // update ejection charge backup continuity to 0
-          SerialRaspi.println("BACKUP Parachute Deployed, Enter Recovery");
-          e32.sendMessage("BACUKUP parachue Deployed, Enter Recovery");
-          setState(RECOVERY);
-        }
-        else {
-          // pray
-        }
-      }
-      */
-    }
-    // read gps 
-    GPSData gps_d = readGPSData();
-
-     // pack data
-     String packed_data = packDATA(data) + packGPSDATA(gps_d);
-     // send the data to the raspberry pi
-    //  SerialRaspi.println(packed_data);
-    //  // send the data to Telemetry 
-    //  e32.sendMessage(packed_data);
-    sendAllSerial(packed_data);
-
-
-     // delay 1 sec if vel is <safe Parachute vel
-     if(data.vel_bmp<SAFE_PARACHUTE_VEL){
-      delay(1000);
-     } 
-    }
-    while (state== RECOVERY)
-    {
-      
-      
-      Data data = updateDataWithoutGPS();
-      
-    // do other things if vel is high
-    if(data.vel_bmp < BACKUP_VEL || data.vel_imu < BACKUP_VEL) // If velocity is very high we trigger backup
-      triggerBackupEjectionCharges(2000); // Pray after this cuz yes.
-
-     // read gps 
-     GPSData gps_d = readGPSData();
-
-     // pack data
-     String packed_data = packDATA(data) + packGPSDATA(gps_d);
-     // send the data to the raspberry pi
-     SerialRaspi.println(packed_data);
-     // send the data to Telemetry 
-     e32.sendMessage(packed_data);
-
-
-     if(data.vel_bmp<SAFE_PARACHUTE_VEL){
-      delay(1000);
-     } 
-
-     //check if altitute is within 10 m of base altitude , we start beeping buzzer
-     if (data.bmpAltitude - groundAltitude <10) {
-        pinMode(BuzzerPin,HIGH);
-        delay(500);
-        pinMode(BuzzerPin,LOW);
-        delay(500);
-     }
-  }
-  
-
+  unsigned long used = millis() - start;
+  if (used < LOOP_TIME) delay(LOOP_TIME - used);
 }

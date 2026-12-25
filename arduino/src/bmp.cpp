@@ -1,90 +1,51 @@
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
 #include "bmp.h"
-#include "bmp3.h"
-#include <Arduino.h>
+#include "config.h"
 #include <math.h>
-#include <Wire.h>
-
-#define seaLevelPressure 101520 // Standard sea-level pressure in Pascals
 
 BMPSensor::BMPSensor(int sda, int scl) : sdaPin(sda), sclPin(scl) {}
 
 bool BMPSensor::begin()
 {
-    // start serial port at 115200 bps:
-    pinMode(10, OUTPUT);
-    digitalWrite(10, HIGH);
-    Wire.begin(sdaPin, sclPin); // Start I2C with defined pins
+    pinMode(BMP_POWER, OUTPUT);
+    digitalWrite(BMP_POWER, HIGH);
+    delay(10); // let the sensor power up
+    Wire.begin(sdaPin, sclPin);
 
-    // setup bmp sensor
-    if (!bmp.begin_I2C(119))
-    { // Initialize BMP390 over I2C
+    started = bmp.begin_I2C(0x77);
+    if (!started)
+    {
         Serial.println("Could not find a valid BMP390 sensor, check wiring!");
         return false;
     }
-
-    // oversampling to reduce noise and improve accuracy
-    bmp.setTemperatureOversampling(BMP3_OVERSAMPLING_4X); // new value should be updated every 40ms (25Hz)
-    bmp.setPressureOversampling(BMP3_OVERSAMPLING_8X);  // new value should be updated every 40ms (25Hz)
-
-    // // filtering to reduce noise
-    // bmp.setIIRFilterCoeff(BMP3_IIR_FILTER_COEFF_3); // DO NOT DO OVERSAMPLING AND IIR
+    // oversampling reduces noise. Do not combine with the IIR filter.
+    bmp.setTemperatureOversampling(BMP3_OVERSAMPLING_4X);
+    bmp.setPressureOversampling(BMP3_OVERSAMPLING_8X);
     return true;
 }
 
-float BMPSensor::getAltitude()
+bool BMPSensor::update()
 {
-    if (!bmp.performReading())
+    if (!started) return false;
+    if (!bmp.performReading() || bmp.pressure <= 0)
     {
-        Serial.println("Failed to read from BMP390 sensor!");
-        return -1; // Return -1 in case of failure
+        failures++; // keep the last good values instead of inventing one
+        return false;
     }
+    failures = 0;
 
-    float pressure = bmp.pressure;       // Pressure in Pascals
-    float temperature = bmp.temperature; // Temperature in Celsius
+    unsigned long now = millis();
+    pressure = bmp.pressure;
+    // standard barometric formula
+    float newAltitude = 44330 * (1.0 - pow(pressure / SEA_LEVEL_PRESSURE, 0.1903));
+    float dt = (now - prevTime) / 1000.0;
 
-    // Convert pressure to altitude using the barometric formula
-    // using the standard barometric formula h = (T0/L)(1-(P/P0)^(RL/gM))
-    //  T0 is sea level temp, L is temp. lapse rate, P0 is sea level pressure, R is gas const,
-    //  M is molar mass of air
-    float altitude = 44330 * (1.0 - pow(pressure / seaLevelPressure, 0.1903));
-
-    return altitude;
+    if (havePrevious && dt < 0.04) { return true; } // too soon for a useful velocity
+    if (havePrevious) velocity = (newAltitude - altitude) / dt;
+    altitude = newAltitude;
+    prevTime = now;
+    havePrevious = true;
+    return true;
 }
 
-float BMPSensor::getVelocity()
-{   
-    static unsigned long prevTime = 0;                   // Previous time
-    static float prevVelocity = 0;                       // Previous velocity
-
-    if (millis() - prevTime < 45) // Update velocity every 45ms
-    {
-        return prevVelocity;
-    }
-    unsigned long currentTime = millis();                // Get current time
-    float currentAltitude = getAltitude();               // Get current altitude
-    float deltaTime = (currentTime - prevTime) / 1000.0; // Convert to seconds
-    float velocity = 0;                                  // Default velocity
-
-    if (deltaTime > 0) // Avoid division by zero
-    {
-        velocity = (currentAltitude - prevAltitude) / deltaTime;
-    }
-
-    // Update previous values
-    prevAltitude = currentAltitude;
-    prevTime = currentTime;
-    prevVelocity = velocity;
-    return velocity;
-}
-
-float BMPSensor::getPressure()
-{
-    if (!bmp.performReading())
-    {
-        Serial.println("Faild to read from BMP390 sensor!");
-        return -1; // Return -1 in case of failure
-    }
-
-    float pressure = bmp.pressure; // Pressure in Pascals
-    return pressure;
-}
+bool BMPSensor::isAlive() { return started && failures < 10; }

@@ -79,9 +79,8 @@ This document contains the original development plan and implementation details 
    - Should show `0x77` in the output
 
 4. **Configure Sea Level Pressure**
-   - Edit `Raspi/main.py`
-   - Find line: `bmp.sea_level_pressure = 1015`
-   - Set to your local sea level pressure in hPa
+   - `Raspi/main.py`: set `SEA_LEVEL_PRESSURE` in hPa
+   - `arduino/src/config.h`: set `SEA_LEVEL_PRESSURE` in Pa
 
 5. **Run the Flight Controller**
    ```bash
@@ -120,6 +119,8 @@ State state = BOOT;  // Global state variable
 ```
 
 ### State Machine Loop Structure
+
+This shows the order of the states. In `main.cpp` each state is its own function, called from a `switch` 20 times a second.
 
 ```cpp
 void loop() {
@@ -174,44 +175,15 @@ void loop() {
 
 ### State Transition Function
 
-The `setState()` function updates both the enum state variable and the status register bits:
+The `setState()` function updates both the enum state variable and the status register bits (11, 12, 13):
 
 ```cpp
 void setState(State s) {
-  // Update status register bits 11, 12, 13
-  switch (s) {
-    case BOOT:      // 000
-      status &= ~(S10_h | S11h | S12_h);
-      break;
-    case CONN:      // 001
-      status &= ~(S10_h | S11h);
-      status |= S12_h;
-      break;
-    case CALIB:     // 010
-      status &= ~(S10_h | S12_h);
-      status |= S11h;
-      break;
-    case IDLE:      // 011
-      status &= ~(S10_h);
-      status |= S11h | S12_h;
-      break;
-    case FLIGHT:    // 100
-      status &= ~(S11h | S12_h);
-      status |= S10_h;
-      break;
-    case DROGUE:    // 101
-      status &= ~(S10_h | S11h);
-      status |= S12_h;
-      break;
-    case PARACHUTE: // 110
-      status &= ~(S10_h);
-      status |= S11h | S12_h;
-      break;
-    case RECOVERY:  // 111
-      status |= S10_h | S11h | S12_h;
-      break;
-  }
-  state = s;  // Update enum state
+  // S10_h is the highest digit: BOOT is 000, FLIGHT is 100, RECOVERY is 111
+  setBit(S10_h, s & 4);
+  setBit(S11h, s & 2);
+  setBit(S12_h, s & 1);
+  state = s;
 }
 ```
 
@@ -348,23 +320,24 @@ if (deployment_successful) {
 2. [x] BMP390 Reading (`bmp.cpp`, `bmp.h`)
    - `getAltitude()` - Get altitude from pressure
    - `getPressure()` - Get raw pressure reading
-   - `getVelocity()` - Calculate velocity from altitude changes
+   - `update()` - Take one reading, once per loop
+   - `getVelocity()` - Velocity from altitude changes
    - `begin()` - Initialize sensor, returns true if successful
 
 3. [x] IMU Reading (`imu.cpp`, `imu.h`)
-   - `getRollPitchYaw()` - Get orientation data
-   - `getAcceleration()` - Get acceleration vector
+   - `updateIMU()` - Take one reading, once per loop
+   - `resetIMUMotion()` - Clear drift while on the pad
    - `getHeightIMU()` - Get altitude from integrated acceleration
    - `getVelocityIMU()` - Get velocity from integrated acceleration
    - `isRocketTippingOver()` - Detect tip-over condition
    - `setupIMU()` - Initialize sensor
    - `calibrateIMU()` - Calibrate with N samples
-   - `readIMU()` - Read IMU data structure
+   - `readIMU()` - Orientation and acceleration
 
 4. [x] E32 Communication (`E32.cpp`, `E32.h`)
    - `sendMessage()` - Send data via LoRa
    - `setup()` - Initialize E32 module
-   - `checkAlive()` - Verify module is responding
+   - `checkAlive()` - Verify module is responding, by asking for its settings
 
 5. [x] Raspi Communication (in `main.cpp`)
    - `SerialRaspi.println()` - Send data to Raspberry Pi
@@ -386,13 +359,9 @@ if (deployment_successful) {
    - `playCalibrationStartTone()` - Play calibration tone
    - Direct pin control for beeping patterns
 
-9. [x] Raspberry Pi Functions (`Raspi/main.py`)
-   - `readBytes()` - Read data from Arduino
-   - `sendBytes()` - Send data to Arduino
-   - `getAltitude()` - Get altitude from BMP390
-   - `triggerEjectionCharges()` - Trigger charges via GPIO
-   - `storeDataToSDCard()` - Log flight data
-   - `storeCameraFootage()` - Manage camera recording
+9. [x] Raspberry Pi Functions
+   - `Raspi/backup_logic.py` - Decides when the Pi must fire a charge
+   - `Raspi/main.py` - Logging, camera, serial link and relays
 
 ## Data Packing and Transmission
 
@@ -439,10 +408,10 @@ String packDATA(Data data) {
 ### Transmission
 
 - **To Raspberry Pi**: Via Serial2 (115200 baud) - All sensor data and logs
-- **To Telemetry (E32)**: Via Serial1 (115200 baud) - Real-time flight data
+- **To Telemetry (E32)**: Via Serial1 (9600 baud) - Rounded flight data twice a second, taking turns with GPS after apogee
 - **To USB Serial**: Via Serial (115200 baud) - Debug output
 
-Maximum E32 payload: 56 bytes at 9600 baud (currently sending ~42 bytes)
+Maximum E32 payload: 56 bytes at 9600 baud (longest flight message in the tests: 39 bytes)
 
 ## Code Structure
 
@@ -464,6 +433,9 @@ Maximum E32 payload: 56 bytes at 9600 baud (currently sending ~42 bytes)
 ## Testing and Validation
 
 ### Component Testing
+
+These ticks, and the ones under Integration Testing, were recorded for the original code.
+
 - [x] GPS module reading coordinates
 - [x] BMP390 altitude and pressure readings
 - [x] IMU acceleration and orientation
@@ -482,9 +454,12 @@ Maximum E32 payload: 56 bytes at 9600 baud (currently sending ~42 bytes)
 - [x] Telemetry transmission
 
 ### Flight Testing
-- [x] Ground testing with all components
+
+**The corrected code has only been tested in simulation** (see `tests/`), so repeat these on the real hardware.
+
+- [ ] Ground testing with all components
 - [x] Simulated flight scenarios
-- [x] End-to-end system validation
+- [ ] End-to-end system validation
 
 ## Notes
 
@@ -493,5 +468,5 @@ Maximum E32 payload: 56 bytes at 9600 baud (currently sending ~42 bytes)
 - Ground altitude reference is set during calibration phase
 - Flight mode is triggered when altitude exceeds 200m above ground
 - Apogee detection uses multiple methods: BMP velocity, IMU velocity, and tip-over detection
-- Main parachute deployment occurs when altitude < 500m or velocity < -30 m/s
-- Backup parachute triggers if velocity < -45 m/s in recovery mode
+- Main parachute deployment occurs when height above ground < 500m or velocity < -30 m/s
+- Backup parachute triggers if the main is not confirmed, or if velocity < -45 m/s in recovery mode before landing

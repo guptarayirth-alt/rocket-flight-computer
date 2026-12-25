@@ -9,12 +9,12 @@ A2 - E32 TX
 #define e32TX A2
 #define e32M0 D11
 #define e32M1 D12
-SoftwareSerial e32Serial(e32TX, e32RX); // (TX, RX) syntax for SoftwareSerial
+#define e32Serial Serial1 // ESP32 listens on the E32 TX wire and talks on its RX wire
 
 void setup(){
     // setup the serial communication
     Serial.begin(115200);
-    e32Serial.begin(9600);  // Set baud rate of E32
+    e32Serial.begin(9600, SERIAL_8N1, e32TX, e32RX);  // Set baud rate of E32
     // setup E32
     pinMode(e32M0, OUTPUT);
     pinMode(e32M1, OUTPUT);

@@ -1,247 +1,173 @@
+# Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
+"""Raspberry Pi side: logs everything, records video, and fires the parachutes if the Arduino fails.
+
+pip install aioserial RPi.GPIO adafruit-circuitpython-bmp3xx adafruit-blinka
+Enable I2C and serial in raspi-config first.
+"""
 import asyncio
-import aioserial
+import os
 import subprocess
 import time
-import sys
-import os
+
+import adafruit_bmp3xx
+import aioserial
 import board
 import busio
-import adafruit_bmp3xx
 import RPi.GPIO as GPIO
-# pip install aioserial Rpi.GPIO adafruit-circuitpython-bmp3xx adafruit-blinka
-# enable i2c and serial in raspi config
-# https://www.waveshare.com/wiki/BMP390_Barometric_Pressure_Sensor
 
-# define log directory
-log_dir = os.path.expanduser("~/flightlogs")
-os.makedirs(log_dir, exist_ok=True)  # Ensure the directory exists
+from backup_logic import BackupFlight
 
-# bmp init
-i2c = busio.I2C(board.SCL, board.SDA)
-bmp = adafruit_bmp3xx.BMP3XX_I2C(i2c, address=0x77) # install i2c tools and verify address with $ i2cdetect -y 1
-bmp.pressure_oversampling = 8
-bmp.temperature_oversampling = 4
-bmp.sea_level_pressure = 1015 # Set this before flight!
-
-# constants
-FLIGHT_LOG = os.path.join(log_dir, time.strftime("flight_%H%M%S.log"))
-BMP_LOG = os.path.join(log_dir, time.strftime("bmp_%H%M%S.log"))
-TIMEOUT = 20
-SERIAL_PORT = '/dev/ttyS0'
+SEA_LEVEL_PRESSURE = 1015.2  # hPa. Set this before flight!
+SERIAL_PORT = "/dev/ttyS0"
 BAUD_RATE = 115200
-DROGUE_PIN = 27
-MAIN_PIN = 17
-STATUS = 25
-TEL = 24
-MAIN_VEL = -40 # This should be negative!
-MAIN_HEIGHT = 500
-FLIGHTMODE_ALT = 200
-GROUND_ALT = bmp.altitude
-FLIGHT_BUFFER_SIZE = 25
-VEL_BUFFER_SIZE = 50
+CHARGE_PINS = {"drogue": 27, "main": 17, "backup": 22}
+STATUS_LED = 25
+TEL_LED = 24
+CHARGE_TIME = 2         # seconds a relay stays on
+RECORDING_TIME = 2400   # seconds
+SAMPLE_TIME = 0.05      # seconds
+FLUSH_LINES = 25
 
-# GPIO init
-GPIO.setmode(GPIO.BCM) 
-GPIO.setup(DROGUE_PIN, GPIO.OUT, initial=GPIO.LOW)
-GPIO.setup(MAIN_PIN, GPIO.OUT, initial=GPIO.LOW)
-GPIO.setup(STATUS, GPIO.OUT, initial=GPIO.LOW)
-GPIO.setup(TEL, GPIO.OUT, initial=GPIO.LOW)
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOG_DIR = os.path.expanduser("~/flightlogs")
 
-# global variables
-arduino_status = True
-vel_logging = True
-flight_buffer = []
-vel_buffer = []
-current_alt = 0.0
-height = 0.0
-velocity = 0.0
-startup_time = time.monotonic()
-last_packet_time = time.monotonic()
-previous_alt = bmp.altitude
-previous_time = time.monotonic()
 
-async def flight_log(data):
-    global flight_buffer
-    flight_buffer.append(f"{time.strftime('%H:%M:%S')} - {data}")
-    if len(flight_buffer) >= FLIGHT_BUFFER_SIZE:
-        await asyncio.to_thread(write_to_flight)
+class Log:
+    """Saves lines in small batches so a crash loses about one second of data at most."""
 
-def write_to_flight():
-    global flight_buffer
-    if flight_buffer:
-        with open(FLIGHT_LOG, "a") as file:
-            file.write("\n".join(flight_buffer) + "\n")
-            file.flush()
-        flight_buffer = []
+    def __init__(self, name):
+        os.makedirs(LOG_DIR, exist_ok=True)
+        self.path = os.path.join(LOG_DIR, time.strftime(f"{name}_%Y%m%d_%H%M%S.log"))
+        self.lines = []
 
-async def vel_log(data):
-    global vel_buffer
-    vel_buffer.append(f"{time.strftime('%H:%M:%S')} - {data}")
-    if len(vel_buffer) >= VEL_BUFFER_SIZE:
-        await asyncio.to_thread(write_to_vel)
+    def write(self, text, now=False):
+        self.lines.append(f"{time.strftime('%H:%M:%S')} - {text}")
+        if now or len(self.lines) >= FLUSH_LINES:
+            self.flush()
 
-def write_to_vel():
-    global vel_buffer
-    if vel_buffer:
-        with open(BMP_LOG, "a") as file:
-            file.write("\n".join(vel_buffer) + "\n")
-            file.flush()
-        vel_buffer = []
+    def flush(self):
+        if self.lines:
+            with open(self.path, "a") as file:
+                file.write("\n".join(self.lines) + "\n")
+                file.flush()
+                os.fsync(file.fileno())
+            self.lines = []
 
-async def flush_logs():
-    if flight_buffer:
-        await asyncio.to_thread(write_to_flight)
-    if vel_buffer:
-        await asyncio.to_thread(write_to_vel)
 
-async def start_recording():
-    script_path = "/home/pi/start_recording.sh"
-    if os.path.exists(script_path):
-        subprocess.run(["bash", script_path])
-    else:
-         await flight_log("ERROR: start_recording.sh not found!")
+class FlightController:
+    def __init__(self):
+        self.log = Log("flight")
+        self.bmp_log = Log("bmp")
+        self.stop = asyncio.Event()
+        self.flight = BackupFlight(time.monotonic())
+        self.serial = None
+        self.bmp = None
+        self.ground = 0.0
 
-async def stop_recording():
-    script_path = "/home/pi/stop_recording.sh"
-    if os.path.exists(script_path):
-        subprocess.run(["bash", script_path])
-    else:
-        await flight_log("ERROR: stop_recording.sh not found!")
+    def setup(self):
+        GPIO.setmode(GPIO.BCM)
+        for pin in CHARGE_PINS.values():  # charges first, all OFF
+            GPIO.setup(pin, GPIO.OUT, initial=GPIO.LOW)
+        for pin in (STATUS_LED, TEL_LED):
+            GPIO.setup(pin, GPIO.OUT, initial=GPIO.HIGH)
 
-async def shutdown_recording():
-    while True:
-        if time.monotonic() - startup_time > 2400:
-            await stop_recording()
-            return
-        await asyncio.sleep(20)
+        self.bmp = adafruit_bmp3xx.BMP3XX_I2C(busio.I2C(board.SCL, board.SDA), address=0x77)
+        self.bmp.pressure_oversampling = 8
+        self.bmp.temperature_oversampling = 4
+        self.bmp.sea_level_pressure = SEA_LEVEL_PRESSURE
+        self.ground = sum(self.bmp.altitude for _ in range(20)) / 20
+        self.log.write(f"Ground altitude: {self.ground:.2f}", now=True)
+        self.serial = aioserial.AioSerial(port=SERIAL_PORT, baudrate=BAUD_RATE, timeout=1)
 
-async def deploy_drogue():
-    GPIO.output(DROGUE_PIN, GPIO.HIGH)
-    await asyncio.sleep(2)
-    GPIO.output(DROGUE_PIN, GPIO.LOW)
-    await flight_log("Drogue chute deployed!")
-
-async def deploy_main():
-    GPIO.output(MAIN_PIN, GPIO.HIGH)
-    await asyncio.sleep(2)
-    GPIO.output(MAIN_PIN, GPIO.LOW)
-    await flight_log("Main chute deployed!")
-
-async def read_serial(aios):
-    global last_packet_time
-    while arduino_status:
+    def run_script(self, name):
         try:
-            data = await aios.readline_async()
-            if not data:
+            subprocess.run(["bash", os.path.join(HERE, name)], check=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.log.write(f"ERROR: {name}: {error}", now=True)
+
+    async def fire(self, charge):
+        pin = CHARGE_PINS[charge]
+        self.log.write(f"Firing {charge}", now=True)
+        try:
+            GPIO.output(pin, GPIO.HIGH)
+            await asyncio.sleep(CHARGE_TIME)
+        finally:
+            GPIO.output(pin, GPIO.LOW)
+
+    async def read_serial(self):
+        while not self.stop.is_set():
+            try:
+                raw = await self.serial.readline_async()
+                line = raw.decode(errors="replace").strip()
+                if not line:
+                    continue
+                self.flight.packet(time.monotonic(), line)
+                self.log.write(line)
+                if line == "PING":
+                    await self.serial.write_async(b"PONG\n")
+                elif line == "EXIT":
+                    self.stop.set()
+            except Exception as error:  # a bad cable must not stop the backup system
+                self.log.write(f"Serial error: {error}", now=True)
+                await asyncio.sleep(0.5)
+
+    async def watch_flight(self):
+        previous_altitude, previous_time = self.ground, time.monotonic()
+        announced = set()
+        while not self.stop.is_set():
+            await asyncio.sleep(SAMPLE_TIME)
+            try:
+                altitude = await asyncio.to_thread(lambda: self.bmp.altitude)
+            except Exception as error:  # skip a bad reading and try again
+                self.bmp_log.write(f"BMP error: {error}")
                 continue
+            now = time.monotonic()
+            height = altitude - self.ground
+            velocity = (altitude - previous_altitude) / max(now - previous_time, 1e-3)
+            previous_altitude, previous_time = altitude, now
+            self.bmp_log.write(f"Altitude= {altitude:.2f}  Height= {height:.2f}  Velocity= {velocity:.2f}")
 
-            data = data.decode().strip()
-            last_packet_time = time.monotonic()
-            await flight_log(data)
+            charge = self.flight.step(now, height, velocity)
+            for name in ("launched", "in_control", "landed"):
+                if getattr(self.flight, name) and name not in announced:
+                    announced.add(name)
+                    self.log.write(f"EVENT: {name}", now=True)
+            if self.flight.in_control:
+                GPIO.output(TEL_LED, GPIO.LOW)
+            if charge:
+                await self.fire(charge)
 
-            match data:
-                case "PING":
-                    await aios.write_async(b"PONG\n")
-                case "EXIT":
-                    await cleanup(aios)
-                    sys.exit()
-           
-        except Exception as e:
-            await flight_log(f"Serial read error: {e}")
-            await asyncio.sleep(0.5)
+    async def limit_recording(self):
+        await asyncio.sleep(RECORDING_TIME)
+        self.run_script("stop_recording.sh")
 
-async def check_failure():
-    global last_packet_time, arduino_status
-    while True:
-        if time.monotonic() - last_packet_time > TIMEOUT:
-            await flight_log("ERROR: Arduino timed out! Switching to failure mode.")
-            arduino_status = False
-            return
-        await asyncio.sleep(1)  # Check every second
+    async def run(self):
+        self.setup()
+        self.run_script("start_recording.sh")
+        tasks = [asyncio.create_task(job()) for job in
+                 (self.read_serial, self.watch_flight, self.limit_recording)]
+        try:
+            await self.stop.wait()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self.cleanup()
 
-async def update_vel():
-    global previous_alt, previous_time
-    await flight_log(f"Started velocity loggging. Ground altitude: {GROUND_ALT}")
-    previous_alt = bmp.altitude
-    previous_time = time.monotonic()
-    while vel_logging:
-        await asyncio.to_thread(velocity_calc)
-        await vel_log(f"Altitude= {current_alt:.2f}  Height= {height:.2f}  Velocity= {velocity:.2f}")
-        await asyncio.sleep(0.04)
-    await flight_log("Stopping velocity logging.")
+    def cleanup(self):
+        self.run_script("stop_recording.sh")
+        for pin in CHARGE_PINS.values():
+            GPIO.output(pin, GPIO.LOW)
+        self.serial.close()
+        self.log.write("Clean up completed. Exiting")
+        self.log.flush()
+        self.bmp_log.flush()
+        GPIO.cleanup()
 
-def velocity_calc():
-    global previous_alt, previous_time, height, current_alt, velocity
-    current_alt = bmp.altitude
-    height = current_alt - GROUND_ALT
-    delta_alt = current_alt - previous_alt
-    current_time = time.monotonic()
-    delta_time = current_time - previous_time
-    if delta_time > 0:
-        velocity = delta_alt / delta_time
-    previous_alt = current_alt
-    previous_time = current_time
-
-async def failure_mode():
-    while height < FLIGHTMODE_ALT:
-        await asyncio.sleep(0.25)
-
-async def flight_mode():
-    counter = 0
-    while True:
-        if velocity < 0:
-            counter += 1
-        else:
-            counter = 0
-        if counter > 10:
-            break
-        await asyncio.sleep(0.04)
-    await flight_log("Apogee detected! Deploying drogue.")
-    await deploy_drogue()
-        
-async def descent_mode():
-    while height > MAIN_HEIGHT and velocity < MAIN_VEL:
-        await asyncio.sleep(0.1)
-    await flight_log(f"{MAIN_HEIGHT}m reached, deploying main chute!")
-    await deploy_main()
-
-async def landing_mode():
-    counter = 0
-    while counter < 10:
-        if abs(velocity) < 0.5:
-            counter += 1
-        else:
-            counter = 0
-        await asyncio.sleep(0.5)
-    await flight_log("Landing detected!")
-
-async def cleanup(aios):
-    global vel_logging
-    vel_logging = False
-    stop_recording()
-    GPIO.output(STATUS, GPIO.LOW)
-    GPIO.output(TEL, GPIO.LOW)
-    GPIO.cleanup()
-    await aios.close()
-    await flush_logs()
-    await flight_log("Cleaned up completed. Exiting")
 
 async def main():
-    GPIO.output(STATUS, GPIO.HIGH)
-    GPIO.output(TEL, GPIO.HIGH)
-    await start_recording()
-    aios = aioserial.AioSerial(port=SERIAL_PORT, baudrate=BAUD_RATE, timeout=1)
-    asyncio.gather(update_vel(), shutdown_recording())
-    await asyncio.gather(read_serial(aios), check_failure()) # make sure this function returns if arduino_status is false
+    await FlightController().run()
 
-    # Failure mode
-    await flight_log("Entered failure mode.")
-    GPIO.output(TEL, GPIO.LOW)
-    await failure_mode()
-    await flight_mode()
-    await descent_mode()
-    await landing_mode()
-    await cleanup(aios)  
 
 if __name__ == "__main__":
     asyncio.run(main())

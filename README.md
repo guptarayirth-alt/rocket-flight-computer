@@ -1,257 +1,144 @@
-# Astro Avionics - Flight Computer
+# Astro Avionics: rocket flight computer
 
-Flight computer system for rocket missions. This system provides autonomous flight control, telemetry, and recovery capabilities.
+**The electronics and code that track a student rocket, open its parachutes and help find it after landing**
 
-## Overview
+[What it does](#what-it-can-do) · [How a flight works](#how-a-flight-works) · [Timeline](#project-timeline) · [Fixes](#what-was-corrected) · [Tests](#test-results) · [Set up](#set-it-up)
 
-The flight computer consists of two main components:
-- **Arduino Nano ESP32**: Primary flight controller handling sensors, state machine, and ejection charge control
-- **Raspberry Pi**: Secondary controller for data logging, camera control, and backup ejection charge triggering
+> **Not flight-ready yet.** The corrected code has passed simulated flights only. It has not been
+> built for the real board or tested on real hardware. See [before you fly](#before-you-fly).
 
-## Features
+## The problem
 
-- **Multi-sensor Integration**: GPS, BMP390 barometric pressure sensor, ICM20X IMU
-- **State Machine**: Autonomous flight regime management (Boot → Connect → Calibrate → Idle → Flight → Drogue → Parachute → Recovery)
-- **Ejection Charge Control**: Automated deployment of drogue and main parachutes with continuity checking
-- **Telemetry**: Real-time data transmission via E32 LoRa module
-- **Data Logging**: Comprehensive flight data logging to Raspberry Pi SD card
-- **Recovery System**: GPS tracking and buzzer activation for recovery
+A rocket that comes down without a parachute is destroyed and can hurt people. The parachutes must
+open at the right moment, on their own, even if a sensor or a computer fails.
 
-## Project Structure
+- **Too early:** the rocket is still moving fast and the parachute tears off.
+- **Too late, or never:** the rocket crashes.
+- **On the launch pad:** the charge that pushes the parachute out could injure someone.
 
-```
-astro-avionics/
-├── arduino/              # Arduino flight controller code
-│   ├── src/              # Source files
-│   │   ├── main.cpp      # Main state machine implementation
-│   │   ├── bmp.*         # BMP390 sensor interface
-│   │   ├── gps.*         # GPS module interface
-│   │   ├── imu.*         # IMU sensor interface
-│   │   ├── E32.*         # LoRa telemetry module
-│   │   ├── buzzer.*      # Buzzer control
-│   │   ├── checkEjectionCharges.*    # Continuity checking
-│   │   └── triggerEjectionCharges.* # Ejection charge control
-│   ├── platformio.ini    # PlatformIO configuration
-│   └── test/             # Component test files
-├── Raspi/                # Raspberry Pi code
-│   ├── main.py           # Main Python flight controller
-│   ├── start_recording.sh # Camera recording start script
-│   └── stop_recording.sh  # Camera recording stop script
-├── ComponentTests/       # Individual component test sketches
-├── LICENSE               # License file (MIT with attribution requirement)
-├── plan.md               # Development plan, state variables, and technical details
-├── state_table.md        # Flight state machine documentation
-└── Notes.md              # Hardware connection details
+## What it can do
+
+- **Know where the rocket is**, using an air-pressure altimeter, a motion sensor and GPS
+- **Detect launch and the highest point** by comparing the sensors
+- **Open two parachutes:** a small one (the *drogue*) at the top and the *main* near 500 m
+- **Use a backup charge** if the main does not fire
+- **Keep working if a part fails**, with a Raspberry Pi ready to take over from the main computer
+- **Send live data** to the ground by radio
+- **Record** flight data and video
+- **Help the team find it**, with GPS position and a buzzer
+
+## How a flight works
+
+```mermaid
+flowchart LR
+    A[Boot<br/>15 s] --> B[Connect<br/>Pi and radio]
+    B --> C[Calibrate<br/>sensors]
+    C --> D[Idle<br/>on the pad]
+    D -->|above 200 m| E[Flight]
+    E -->|highest point| F[Open<br/>drogue]
+    F --> G[Descend]
+    G -->|below 500 m, or<br/>falling too fast| H[Open<br/>main]
+    H --> I[Recovery<br/>GPS and buzzer]
 ```
 
-## Hardware Requirements
+There are two computers:
 
-### Arduino Nano ESP32
-- BMP390 Barometric Pressure Sensor (I2C)
-- ICM20X IMU (I2C)
-- GPS Module (UART)
-- E32 LoRa Module (UART)
-- Buzzer
-- Relay modules for ejection charges
-- Continuity check circuits
+| Computer | Job |
+| --- | --- |
+| **Arduino Nano ESP32** | Main flight computer: reads the sensors, decides, fires the charges, sends radio data |
+| **Raspberry Pi** | Records data and video. If the Arduino goes silent, it opens the parachutes itself |
 
-### Raspberry Pi
-- BMP390 Barometric Pressure Sensor (I2C)
-- Camera module
-- GPIO-controlled relays
-- Status LEDs
+## Project timeline
 
-## Hardware Connections
+| When | What happened |
+| --- | --- |
+| **Early 2025** | The team wrote test code for each part, then joined it into one flight program |
+| **March 2025** | Rapid changes to sensors, tip-over detection and recording |
+| **February 2026** | Code and documents were tidied and a licence was added. A new version for the Raspberry Pi Pico was started on the `dev` branch |
+| **December 2026** | The 2025 flight code was corrected to match [plan.md](plan.md), and automatic tests were added |
 
-### Arduino Nano ESP32 Pinout
+## What was corrected
 
-| Component | Pin | Description |
-|-----------|-----|-------------|
-| GPS TX | D0 | GPS transmit |
-| GPS RX | D1 | GPS receive |
-| Main Relay | D9 | Main parachute ejection |
-| Drogue Relay | D8 | Drogue parachute ejection |
-| Backup Relay | D7 | Backup parachute ejection |
-| Main Continuity Power | D5 | Main continuity check power |
-| Main Continuity Detect | A0 | Main continuity detection |
-| Drogue Continuity Power | D4 | Drogue continuity check power |
-| Drogue Continuity Detect | D6 | Drogue continuity detection |
-| Backup Continuity Power | D3 | Backup continuity check power |
-| Backup Continuity Detect | D2 | Backup continuity detection |
-| BMP390 SDA | A4 | I2C data line |
-| BMP390 SCL | A5 | I2C clock line |
-| BMP390 Power | D10 | BMP390 power control |
-| Buzzer | A1 | Buzzer control |
-| E32 M0 | D11 | E32 mode control |
-| E32 M1 | D12 | E32 mode control |
-| E32 RX | A3 | E32 receive |
-| E32 TX | A2 | E32 transmit |
-| Raspi RX | A6 | Raspberry Pi receive |
-| Raspi TX | A7 | Raspberry Pi transmit |
+The original code did not do what the plan described. The most serious problems were:
 
-### Raspberry Pi Pinout
+1. **No parachute could open**, because the pins that fire the charges were never switched on.
+2. **A charge could fire on the launch pad**, because small motion-sensor errors added up until the code thought the rocket had launched.
+3. **A failed motion sensor looked like the highest point**, so the drogue would open while climbing at high speed.
+4. **The main parachute measured height from sea level**, not from the ground.
+5. **GPS was never written**, so the rocket could not report its position.
 
-| Component | GPIO | Description |
-|-----------|------|-------------|
-| GPS Force On | 13 | GPS power control |
-| Backup Relay | 22 | Backup parachute ejection |
-| Drogue Relay | 27 | Drogue parachute ejection |
-| Main Relay | 17 | Main parachute ejection |
-| Status LED | 25 | Status indicator |
-| Telemetry LED | 24 | Telemetry indicator |
-| BMP390 SDA | GPIO2 | I2C data line |
-| BMP390 SCL | GPIO3 | I2C clock line |
+The full list, and the choices the team should confirm, are in [FIXES.md](FIXES.md).
 
-For detailed connection information, see `Notes.md`.
+## Test results
 
-## Flight States
+The tests run the real flight code on a PC against a simulated rocket.
 
-The flight computer operates through the following states:
+| Simulated flight | Drogue opened | Main opened |
+| --- | --- | --- |
+| Everything works (peak 2,435 m) | 2,433 m | 498 m |
+| The team's OpenRocket flight file (peak 3,438 m) | 3,436 m | 499 m |
+| Motion sensor missing | 2,428 m | 499 m |
+| Altimeter fails while climbing | 2,433 m | 2,410 m, early on purpose |
+| Drogue charge does not fire | not opened | 2,384 m, early on purpose |
+| Main charge does not fire | 2,433 m | backup opened at 473 m |
 
-1. **BOOT**: Initial power-on sequence (15 seconds), buzzer beeps every second
-2. **CONN**: Connection establishment between Arduino and Raspberry Pi (15 seconds)
-3. **CALIB**: Sensor calibration - IMU calibration (500 samples) and ground altitude reference
-4. **IDLE**: Pre-flight monitoring, sending sensor data, waiting for launch detection (>200m altitude)
-5. **FLIGHT**: Active flight mode, monitoring altitude and velocity, detecting apogee
-6. **DROGUE**: Apogee detected, deploying drogue parachute
-7. **PARACHUTE**: Deploying main parachute when safe velocity/altitude reached
-8. **RECOVERY**: Post-landing mode, GPS tracking, buzzer activation for recovery
+No charge fired on the ground in any test. Ten flights, nine Raspberry Pi tests and the GPS checks pass.
 
-For detailed state machine documentation, see `state_table.md`. For implementation details on state variables and status register usage, see [`plan.md`](plan.md#flight-regimes-state-machine-implementation).
+Run them yourself with `g++` and Python 3. No rocket hardware is needed:
 
-## Setup Instructions
+```bash
+./tests/run_all.sh
+```
 
-> **For detailed setup instructions, state variable usage, and technical implementation details, see [`plan.md`](plan.md).**
+A simulation is simpler than a real flight. It does not cover vibration, supersonic pressure
+effects, real wiring or real charges.
 
-### Arduino Setup
+## Set it up
 
-1. **Install PlatformIO**
-   - Install PlatformIO extension in VS Code
-   - Restart VS Code
+**Arduino**
+1. Install the PlatformIO extension in VS Code and open the `arduino` folder.
+2. Check the pins and set `SEA_LEVEL_PRESSURE` in `src/config.h`.
+3. Build and upload.
 
-2. **Open Project**
-   - Open the `arduino` folder in PlatformIO
-   - PlatformIO will automatically detect the project configuration
+**Raspberry Pi**
+1. Turn on I2C and Serial in `sudo raspi-config`.
+2. Run `pip install aioserial RPi.GPIO adafruit-circuitpython-bmp3xx adafruit-blinka`.
+3. Set `SEA_LEVEL_PRESSURE` in `Raspi/main.py`.
+4. Run `python3 Raspi/main.py`. Logs are saved in `~/flightlogs`.
 
-3. **Build and Upload**
-   - Click the build icon (✓) to compile
-   - Connect Arduino Nano ESP32 via USB
-   - Click the upload icon (→) to flash the firmware
+More detail is in [plan.md](plan.md#how-to-run).
 
-See [`plan.md`](plan.md#how-to-run) for detailed step-by-step instructions with shortcuts and troubleshooting.
+## Before you fly
 
-### Raspberry Pi Setup
+Do the first four with **no charges connected**. Use a small bulb or LED in their place.
 
-1. **Install Dependencies**
-   ```bash
-   pip install aioserial RPi.GPIO adafruit-circuitpython-bmp3xx adafruit-blinka
-   ```
+1. Build the code in PlatformIO and upload it.
+2. Check every pin in `config.h` against the wiring, above all the four serial wires.
+3. Leave it powered for at least an hour and confirm nothing fires.
+4. Test the full sequence, for example in a vacuum chamber. Then repeat it with each sensor unplugged.
+5. Test real charges only with your club's safety officer, following the range rules.
 
-2. **Enable Hardware Interfaces**
-   - Enable I2C: `sudo raspi-config` → Interface Options → I2C → Enable
-   - Enable Serial: `sudo raspi-config` → Interface Options → Serial Port → Enable
-   - Verify BMP390 address: `i2cdetect -y 1` (should show 0x77)
+## What is in the repo
 
-3. **Configure Sea Level Pressure**
-   - Edit `Raspi/main.py` and set `bmp.sea_level_pressure` to your local sea level pressure (in hPa)
+| Path | Contents |
+| --- | --- |
+| [`arduino/src/main.cpp`](arduino/src/main.cpp) | The flight states |
+| [`arduino/src/flight_logic.cpp`](arduino/src/flight_logic.cpp) | The decisions that open the parachutes |
+| [`arduino/src/config.h`](arduino/src/config.h) | All pins and limits |
+| [`Raspi/`](Raspi/) | Recording and backup |
+| [`RR/`](RR/) | A stand-alone backup board. Checked for compile errors only |
+| [`ComponentTests/`](ComponentTests/) | Small sketches that test one part at a time |
+| [`tests/`](tests/) | Simulated flights and automatic checks |
+| [`plan.md`](plan.md), [`state_table.md`](state_table.md), [`Notes.md`](Notes.md) | Design, mission rules and wiring |
 
-4. **Run Flight Controller**
-   ```bash
-   cd Raspi
-   python3 main.py
-   ```
+Other branches keep the team's earlier work. The Pico version on `dev` still uses made-up sensor values.
 
-See [`plan.md`](plan.md#how-to-run) for detailed Raspberry Pi setup instructions.
+## Credits and licence
 
-## Usage
+This project uses code from Astro Avionics Flight Computer. The full commit history is kept.
+Contributors in that history: [YogPanjarale](https://github.com/YogPanjarale),
+[MythicalNewt](https://github.com/MythicalNewt) (Shreyas Cheruku),
+[electroNBS](https://github.com/electroNBS) (Sreekar) and
+[wolfsbane05](https://github.com/wolfsbane05).
 
-### Pre-Flight Checklist
-
-1. Verify all hardware connections
-2. Check ejection charge continuity (system will verify during calibration)
-3. Set correct sea level pressure in Raspberry Pi code
-4. Ensure GPS has clear sky view for initial fix
-5. Verify telemetry link (E32 module)
-
-### Flight Sequence
-
-1. Power on both Arduino and Raspberry Pi
-2. System enters BOOT state (15 seconds of beeping)
-3. Connection establishment (15 seconds)
-4. Calibration phase:
-   - IMU calibration (500 samples, ~2.5 seconds)
-   - Ground altitude reference set
-   - Ejection charge continuity check
-5. System enters IDLE state, monitoring sensors
-6. Launch detection: System enters FLIGHT mode when altitude > 200m
-7. Apogee detection: Multiple methods (BMP velocity, IMU velocity, tip-over detection)
-8. Drogue deployment: Automatic at apogee
-9. Main parachute deployment: When altitude < 500m or velocity < -30 m/s
-10. Recovery mode: GPS tracking and buzzer activation when near ground
-
-### Data Logging
-
-Flight data is automatically logged to:
-- Raspberry Pi: `~/flightlogs/flight_HHMMSS.log`
-- BMP390 data: `~/flightlogs/bmp_HHMMSS.log`
-
-## Telemetry
-
-The E32 LoRa module transmits flight data in real-time. Data format includes:
-- BMP altitude and velocity
-- IMU altitude and velocity
-- Pressure readings
-- Acceleration data (x, y, z)
-- Status register (sensor health, ejection charge status, flight state)
-
-## Troubleshooting
-
-### Arduino Issues
-- **Sensors not detected**: Check I2C connections and power
-- **Serial communication fails**: Verify baud rates and pin connections
-- **Ejection charges not firing**: Check continuity status and relay connections
-
-### Raspberry Pi Issues
-- **BMP390 not found**: Verify I2C is enabled and address is correct (0x77)
-- **Serial communication fails**: Check serial port configuration (`/dev/ttyS0`)
-- **Camera not recording**: Verify camera module is connected and enabled
-
-## Safety Notes
-
-⚠️ **IMPORTANT**: This system controls pyrotechnic ejection charges. Always:
-- Verify continuity before flight
-- Follow proper safety procedures
-- Test ejection charges in safe, controlled environment
-- Have backup recovery systems in place
-- Never test with live charges in populated areas
-
-## Documentation
-
-- **[`plan.md`](plan.md)**: Comprehensive development plan, state variable usage, status register documentation, and detailed setup instructions. **Start here for technical implementation details.**
-- `state_table.md`: Detailed flight state machine and mission requirements
-- `Notes.md`: Hardware connection details and technical notes
-- `ComponentTests/`: Individual component test sketches for debugging
-
-### Quick Links
-
-- **New to the project?** Start with this README for overview and setup
-- **Need technical details?** See [`plan.md`](plan.md) for state variables, status register, and code structure
-- **Understanding flight logic?** Check `state_table.md` for state machine details
-- **Hardware connections?** Refer to `Notes.md` for pin assignments
-
-## License
-
-This project is licensed under the MIT License with Attribution Requirement.
-
-**Copyright (c) 2024**
-
-### Attribution Requirement
-
-If you use, modify, or distribute this software, you **must** include proper attribution to the original authors:
-
-- In documentation/README: "This project uses code from Astro Avionics Flight Computer"
-- In publications/presentations: "Based on Astro Avionics Flight Computer"
-- In source code: Include the original copyright notice in file headers
-
-See [`LICENSE`](LICENSE) for the full license text and terms.
-
+MIT License with Attribution Requirement, Copyright (c) 2024. See [LICENSE](LICENSE).

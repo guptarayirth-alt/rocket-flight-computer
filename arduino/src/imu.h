@@ -1,27 +1,24 @@
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
+// The rocket's long axis is the IMU's Y axis.
 #ifndef IMU_H
 #define IMU_H
-
 #include <Wire.h>
 #include <Adafruit_ICM20649.h>
 #include <Arduino.h>
 #include <math.h>
 
-// Structure to hold IMU readings
 struct IMUReading {
-    double roll;
-    double yaw;
-    double pitch;
-    double accel_x;
-    double accel_y;
-    double accel_z;
+    double roll = 0, yaw = 0, pitch = 0;          // degrees, yaw is the raw turn rate
+    double accel_x = 0, accel_y = 0, accel_z = 0; // m/s^2, with the value at rest removed
 };
 
-// Function prototypes
-int setupIMU(); // Returns 1 if setup is successful, 0 otherwise
-void calibrateIMU(int samples = 500);
+int setupIMU();                       // 1 if the sensor was found, 0 otherwise
+void calibrateIMU(int samples = 500); // rocket must be still
+bool updateIMU();                     // take one reading. Call once per loop, then use the functions below.
+void resetIMUMotion();                // clear speed, height and tilt. Used while still on the pad.
+bool isIMUAlive();
 IMUReading readIMU();
 float getVelocityIMU();
 float getHeightIMU();
 bool isRocketTippingOver();
-
 #endif

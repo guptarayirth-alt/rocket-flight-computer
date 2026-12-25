@@ -1,22 +1,19 @@
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
 #ifndef E32_H
 #define E32_H
-
 #include <Arduino.h>
-
-#define e32RX A3
-#define e32TX A2
-#define e32M0 D11
-#define e32M1 D12
 
 class E32Module
 {
 public:
-    E32Module(HardwareSerial &serial); // Constructor
-    void setup();         // setup the module
-    void sendMessage(String message);  // Send a string message
+    static const int MAX_MESSAGE = 56; // bytes that fit in one radio packet (Notes.md)
+    E32Module(HardwareSerial &serial);
+    void setup();
+    bool checkAlive();                // asks the module for its settings, true if it answers
+    bool sendMessage(String message); // false if the radio is still busy. Never blocks the flight loop.
 
 private:
-    HardwareSerial &e32Serial; // Reference to hardware serial
+    void setMode(int m0, int m1);
+    HardwareSerial &e32Serial;
 };
-
 #endif

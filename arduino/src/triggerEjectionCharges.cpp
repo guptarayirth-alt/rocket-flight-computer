@@ -1,48 +1,25 @@
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
 #include "triggerEjectionCharges.h"
-#include <Arduino.h>
+#include "config.h"
 
 void setupRelays()
 {
-    // Set relay pins as OUTPUT
-    pinMode(relayMain, OUTPUT);
-    pinMode(relayDrogue, OUTPUT);
-    pinMode(relayBackup, OUTPUT);
-
-    // Ensure relays are OFF initially
-    digitalWrite(relayMain, LOW);
-    digitalWrite(relayDrogue, LOW);
-    digitalWrite(relayBackup, LOW);
+    const int relays[3] = {RELAY_MAIN, RELAY_DROGUE, RELAY_BACKUP};
+    for (int relay : relays)
+    {
+        digitalWrite(relay, LOW); // set the level first so the pin never pulses HIGH
+        pinMode(relay, OUTPUT);
+        digitalWrite(relay, LOW);
+    }
 }
 
-void triggerRelay(int relayPin,int time)
+static void triggerRelay(int relayPin, int time)
 {
-    digitalWrite(relayPin, HIGH); // Turn on relay
-    delay(time);                  // Wait 1 second
-    digitalWrite(relayPin, LOW);  // Turn off relay
+    digitalWrite(relayPin, HIGH);
+    delay(time);
+    digitalWrite(relayPin, LOW);
 }
 
-void triggerMainEjectionCharges(int time)
-{
-    // Trigger main ejection charges
-    triggerRelay(relayMain, time);
-}
-
-/**
- * @brief Triggers the drogue ejection charges.
- * 
- * This function activates the relay responsible for the drogue ejection charges
- * for a specified duration of time.
- * 
- * @param time The duration (in milliseconds) for which the relay should be activated.
- */
-void triggerDrogueEjectionCharges(int time)
-{
-    // Trigger drogue ejection charges
-    triggerRelay(relayDrogue, time);
-}
-
-void triggerBackupEjectionCharges(int time)
-{
-    // Trigger backup ejection charges
-    triggerRelay(relayBackup, time);
-}
+void triggerMainEjectionCharges(int time) { triggerRelay(RELAY_MAIN, time); }
+void triggerDrogueEjectionCharges(int time) { triggerRelay(RELAY_DROGUE, time); }
+void triggerBackupEjectionCharges(int time) { triggerRelay(RELAY_BACKUP, time); }

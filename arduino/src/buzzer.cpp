@@ -1,50 +1,29 @@
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
 #include "buzzer.h"
-#include <Arduino.h>
-#ifndef BUZZER_H
-#define BUZZER_H
+#include "config.h"
 
+void setupBuzzer()
+{
+    pinMode(BUZZER_PIN, OUTPUT);
+    digitalWrite(BUZZER_PIN, LOW);
+}
 
+void beep(int onTime, int offTime)
+{
+    digitalWrite(BUZZER_PIN, HIGH);
+    delay(onTime);
+    digitalWrite(BUZZER_PIN, LOW);
+    delay(offTime);
+}
 
-
-// play _ _ _ . for 1 second , where _ is 200ms (100ms on , 100 off )and . is 400ms(200ms on , 200ms off)
 void playCalibrationStartTone()
 {
-    digitalWrite(BuzzerPin, HIGH);
-    delay(100);
-    digitalWrite(BuzzerPin, LOW);
-    delay(100);
-    digitalWrite(BuzzerPin, HIGH);
-    delay(100);
-    digitalWrite(BuzzerPin, LOW);
-    delay(100);
-    digitalWrite(BuzzerPin, HIGH);
-    delay(100);
-    digitalWrite(BuzzerPin, LOW);
-    delay(100);
-    digitalWrite(BuzzerPin, HIGH);
-    delay(200);
-    digitalWrite(BuzzerPin, LOW);
-    delay(200); // unnecessary delay , can be removed to reduce the time to 800ms
+    for (int i = 0; i < 3; i++) beep(100, 100);
+    beep(200, 200);
 }
 
-// play . _ _ _  for 1 second , where _ is 200ms (100ms on , 100 off )and . is 400ms(200ms on , 200ms off)
 void playCalibrationEndTone()
 {
-    digitalWrite(BuzzerPin, HIGH);
-    delay(200);
-    digitalWrite(BuzzerPin, LOW);
-    delay(200);
-    digitalWrite(BuzzerPin, HIGH);
-    delay(100);
-    digitalWrite(BuzzerPin, LOW);
-    delay(100);
-    digitalWrite(BuzzerPin, HIGH);
-    delay(100);
-    digitalWrite(BuzzerPin, LOW);
-    delay(100);
-    digitalWrite(BuzzerPin, HIGH);
-    delay(100);
-    digitalWrite(BuzzerPin, LOW);
-    delay(100); // unnecessary delay , can be removed to reduce the time to 900ms
+    beep(200, 200);
+    for (int i = 0; i < 3; i++) beep(100, 100);
 }
-#endif

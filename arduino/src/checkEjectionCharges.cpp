@@ -1,53 +1,29 @@
-#include <Arduino.h>
-#include <checkEjectionCharges.h>
+// Part of Astro Avionics Flight Computer. Copyright (c) 2024, MIT License with Attribution (see LICENSE).
+#include "checkEjectionCharges.h"
+#include "config.h"
 
-/*
-Continuity Check - 
-Main - 
-D5 - Power
-A0 - Detect
-Drogue - 
-D4 - Power
-D6 - Detect
-Backup - 
-D3 - Power
-D2 - Detect
-*/
-#define mainDetect A0
-#define mainPower D5
-#define droguePower D4
-#define drogueDetect D6
-#define backupPower D3
-#define backupDetect D2
-
-void setupContinuityCheck(){
-    pinMode(mainPower, OUTPUT);
-    pinMode(mainDetect, INPUT);
-    pinMode(droguePower, OUTPUT);
-    pinMode(drogueDetect, INPUT);
-    pinMode(backupPower, OUTPUT);
-    pinMode(backupDetect, INPUT);
+void setupContinuityCheck()
+{
+    const int power[3] = {MAIN_POWER, DROGUE_POWER, BACKUP_POWER};
+    const int detect[3] = {MAIN_DETECT, DROGUE_DETECT, BACKUP_DETECT};
+    for (int i = 0; i < 3; i++)
+    {
+        pinMode(power[i], OUTPUT);
+        digitalWrite(power[i], LOW);
+        pinMode(detect[i], INPUT);
+    }
 }
-/*
-return 0 if not connected , 1 if connected
-*/
-int getContinuityStatus(int detectPin, int powerPin){
-    // set the power pin to high
+
+// the detect pin reads LOW when a charge is connected
+static int getContinuityStatus(int detectPin, int powerPin)
+{
     digitalWrite(powerPin, HIGH);
     delay(10);
-    int status = digitalRead(detectPin)== HIGH ? 0 : 1;
-    // set the power pin to low
+    int connected = digitalRead(detectPin) == LOW ? 1 : 0;
     digitalWrite(powerPin, LOW);
-    return status;
+    return connected;
 }
 
-int checkMainEjectionCharges(){
-    return getContinuityStatus(mainDetect, mainPower);
-}
-int checkDrogueEjectionCharges(){
-    return getContinuityStatus(drogueDetect, droguePower);
-}
-int checkBackupEjectionCharges(){
-    return getContinuityStatus(backupDetect, backupPower);
-}
-
+int checkMainEjectionCharges() { return getContinuityStatus(MAIN_DETECT, MAIN_POWER); }
+int checkDrogueEjectionCharges() { return getContinuityStatus(DROGUE_DETECT, DROGUE_POWER); }
+int checkBackupEjectionCharges() { return getContinuityStatus(BACKUP_DETECT, BACKUP_POWER); }
