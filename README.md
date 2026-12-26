@@ -57,7 +57,7 @@ There are two computers:
 | **10 to 18 March 2025** | The team wrote starter code for each part and joined it into one flight program |
 | **19 to 23 March 2025** | Rapid changes to the flight logic, tip-over detection, backup board and recording |
 | **February 2026** | Code and documents were tidied and a licence was added. A new version for the Raspberry Pi Pico was started on the `dev` branch |
-| **December 2026** | The 2025 flight code was corrected to match [plan.md](plan.md), and automatic tests were added, with help from Claude |
+| **December 2026** | The 2025 flight code was corrected to match [plan.md](plan.md), and automatic tests were added |
 
 ## What was corrected
 
